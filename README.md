@@ -396,4 +396,4 @@ License| MIT
 
 ---
 
-This project is even harder than i.Tube — and I'm ready for anything, even if Google decides to sue me. 🙂
+This project is even harder than i.Tube — and I'm ready for anything, even if Google decides to sue me That's why I wouldn't be surprised if you called me a Pro Max fanatic 🙂

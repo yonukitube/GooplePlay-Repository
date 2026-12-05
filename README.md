@@ -1,3 +1,4 @@
+![Logo](logo.png)
 GooplePlay
 
 A GitHub-Powered Android Application Store

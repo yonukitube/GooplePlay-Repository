@@ -1,0 +1,5 @@
+Goople Play 2.0.0
+- Browse the application catalog.
+- Preview APK metadata before installation.
+- Install applications using Shizuku.
+- Submit catalog entries through GitHub.

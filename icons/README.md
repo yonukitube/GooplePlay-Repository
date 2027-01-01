@@ -1,5 +1,6 @@
 # Goople Play Icons
 
-The image is stored, and within the image is information to allow for faster app addition without conflicts and faster reading in the store, saving space and making it easy to delete apps when needed, all in a clean format 🖼️
+Application icons are stored separately from the application catalog.
 
-I know he's actually crazy, but this is the first time I've done it, and thank you 🫠
+Icon filenames are derived from normalized application names.
+Example: YonoDuck -> yonoduck.png

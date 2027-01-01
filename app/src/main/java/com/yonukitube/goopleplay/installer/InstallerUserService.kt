@@ -27,7 +27,12 @@ class InstallerUserService : IInstallerService.Stub() {
                 "/system/bin/pm", "path", packageName
             )
             if (code == 0 && output.contains("package:")) {
-                "INSTALLED:$output"
+                val versionOutput = try {
+                    command("/system/bin/dumpsys", "package", packageName).second
+                } catch (_: Exception) { "" }
+                val versionName = Regex("versionName=([^\\s]+)")
+                    .find(versionOutput)?.groupValues?.getOrNull(1).orEmpty()
+                "INSTALLED:$output\nVERSION_NAME:$versionName"
             } else {
                 "NOT_INSTALLED"
             }

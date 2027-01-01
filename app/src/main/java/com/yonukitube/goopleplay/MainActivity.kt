@@ -11,6 +11,9 @@ import com.yonukitube.goopleplay.installer.IInstallerService
 import com.yonukitube.goopleplay.installer.InstallerUserService
 
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.os.Build
 import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.content.Intent
@@ -29,16 +32,16 @@ import java.io.File
 import java.io.FileOutputStream
 
 class MainActivity : Activity() {
-
-    private val catalogUrl =
-        "https://raw.githubusercontent.com/yonukitube/GooplePlay-Repository/main/catalog/apps.json"
-
     private val preferences by lazy {
         getSharedPreferences("goople_catalog", MODE_PRIVATE)
     }
 
-    private lateinit var root: LinearLayout
+    private lateinit var root: FrameLayout
+    private lateinit var ambientBackground: AmbientBackgroundView
     private lateinit var appList: LinearLayout
+    private lateinit var appScroll: ScrollView
+    private var renderedAppCount = 0
+    private var filteredApps: List<StoreApp> = emptyList()
     private lateinit var status: TextView
     private lateinit var refreshButton: TextView
     private lateinit var addButton: TextView
@@ -50,6 +53,7 @@ class MainActivity : Activity() {
 
     private var installerService: IInstallerService? = null
     private var installerServiceBound = false
+    @Volatile private var activeInstallCancel: (() -> Unit)? = null
     private val verifiedInstallStates = mutableMapOf<String, String>()
 
     private val installerServiceArgs by lazy {
@@ -95,7 +99,9 @@ class MainActivity : Activity() {
         val downloadUrl: String,
         val version: String,
         val icon: String = "",
-        val packageName: String = ""
+        val packageName: String = "",
+        val iconUrl: String = "",
+        val owner: String = ""
     )
 
     data class PendingAppSubmission(
@@ -103,7 +109,8 @@ class MainActivity : Activity() {
         val downloadUrl: String,
         val version: String,
         val icon: android.graphics.drawable.Drawable,
-        val packageName: String
+        val packageName: String,
+        val owner: String = ""
     )
 
     private var pendingAppSubmission: PendingAppSubmission? = null
@@ -141,6 +148,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (::ambientBackground.isInitialized) ambientBackground.startAnimation()
         if (::shizukuStatus.isInitialized) updateShizukuStatus()
 
         try {
@@ -151,6 +159,11 @@ class MainActivity : Activity() {
             }
         } catch (_: Exception) {
         }
+    }
+
+    override fun onPause() {
+        if (::ambientBackground.isInitialized) ambientBackground.stopAnimation()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -170,11 +183,26 @@ class MainActivity : Activity() {
     }
 
     private fun buildInterface() {
-        root = LinearLayout(this).apply {
+        root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+
+        ambientBackground = AmbientBackgroundView(this)
+        root.addView(
+            ambientBackground,
+            FrameLayout.LayoutParams(-1, -1)
+        )
+
+        val contentRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(20, 28, 20, 16)
-            setBackgroundColor(Color.rgb(248, 249, 250))
+            setBackgroundColor(Color.TRANSPARENT)
         }
+
+        root.addView(
+            contentRoot,
+            FrameLayout.LayoutParams(-1, -1)
+        )
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -184,7 +212,7 @@ class MainActivity : Activity() {
         val title = TextView(this).apply {
             text = "Goople Play"
             textSize = 28f
-            setTextColor(Color.rgb(32, 33, 36))
+            setTextColor(Color.rgb(245, 245, 245))
             setTypeface(null, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
@@ -192,7 +220,7 @@ class MainActivity : Activity() {
         addButton = TextView(this).apply {
             text = "+ Add App"
             textSize = 15f
-            setTextColor(Color.rgb(26, 115, 232))
+            setTextColor(Color.WHITE)
             setPadding(12, 12, 12, 12)
             setOnClickListener { showAddAppDialog() }
         }
@@ -200,7 +228,7 @@ class MainActivity : Activity() {
         connectButton = TextView(this).apply {
             text = "Connect GitHub"
             textSize = 13f
-            setTextColor(Color.rgb(26, 115, 232))
+            setTextColor(Color.WHITE)
             setPadding(8, 12, 8, 12)
             setOnClickListener { connectGitHub() }
         }
@@ -208,21 +236,54 @@ class MainActivity : Activity() {
         refreshButton = TextView(this).apply {
             text = "↻ Refresh"
             textSize = 15f
-            setTextColor(Color.rgb(26, 115, 232))
+            setTextColor(Color.WHITE)
             setPadding(12, 12, 4, 12)
             setOnClickListener { refreshCatalog() }
         }
 
+        val menuButton = TextView(this).apply {
+            text = "⋮"
+            textSize = 28f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(16, 4, 4, 4)
+            setOnClickListener {
+                val popup = android.widget.PopupMenu(
+                    android.view.ContextThemeWrapper(
+                        this@MainActivity,
+                        android.R.style.Theme_Material
+                    ),
+                    this
+                )
+
+                popup.menu.add(0, 1, 0, addButton.text)
+                popup.menu.add(0, 2, 1, connectButton.text)
+                popup.menu.add(0, 3, 2, setupGitHubAppButton.text)
+                popup.menu.add(0, 4, 3, shizukuButton.text)
+                popup.menu.add(0, 5, 4, refreshButton.text)
+
+                popup.setOnMenuItemClickListener { item ->
+                    when (item.itemId) {
+                        1 -> addButton.performClick()
+                        2 -> connectButton.performClick()
+                        3 -> setupGitHubAppButton.performClick()
+                        4 -> shizukuButton.performClick()
+                        5 -> refreshButton.performClick()
+                        else -> false
+                    }
+                }
+                popup.show()
+            }
+        }
+
         header.addView(title)
-        header.addView(addButton)
-        header.addView(connectButton)
-        header.addView(refreshButton)
-        root.addView(header)
+        header.addView(menuButton)
+        contentRoot.addView(header)
 
         setupGitHubAppButton = TextView(this).apply {
             text = "⚙ Set up GitHub App"
             textSize = 14f
-            setTextColor(Color.rgb(26, 115, 232))
+            setTextColor(Color.WHITE)
             setPadding(12, 12, 12, 12)
             setOnClickListener {
                 AlertDialog.Builder(this@MainActivity)
@@ -244,26 +305,22 @@ class MainActivity : Activity() {
                     .show()
             }
         }
-        root.addView(
-            setupGitHubAppButton,
-            LinearLayout.LayoutParams(-1, -2)
-        )
 
         shizukuButton = TextView(this).apply {
             text = "Connect Shizuku"
             textSize = 15f
-            setTextColor(Color.rgb(26, 115, 232))
+            setTextColor(Color.WHITE)
             setPadding(12, 12, 12, 12)
             setOnClickListener { connectShizuku() }
         }
-        root.addView(shizukuButton)
 
         shizukuStatus = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.GRAY)
             setPadding(12, 0, 12, 12)
         }
-        root.addView(shizukuStatus)
+        shizukuStatus.visibility = android.view.View.GONE
+        contentRoot.addView(shizukuStatus)
         updateShizukuStatus()
 
         status = TextView(this).apply {
@@ -272,17 +329,20 @@ class MainActivity : Activity() {
             setTextColor(Color.GRAY)
             setPadding(0, 8, 0, 16)
         }
-        root.addView(status)
+        status.visibility = android.view.View.GONE
+        contentRoot.addView(status)
 
         val searchInput = android.widget.EditText(this).apply {
             hint = "Search apps..."
             textSize = 15f
             isSingleLine = true
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.rgb(145, 145, 145))
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(Color.argb(115, 0, 0, 0))
                 cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.rgb(220, 224, 230))
+                setStroke(dp(1), Color.rgb(48, 48, 48))
             }
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -294,16 +354,24 @@ class MainActivity : Activity() {
         }
         val searchParams = LinearLayout.LayoutParams(-1, -2)
         searchParams.setMargins(0, dp(8), 0, dp(12))
-        root.addView(searchInput, searchParams)
+        contentRoot.addView(searchInput, searchParams)
 
 
-        val scroll = ScrollView(this)
+        appScroll = ScrollView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            isFillViewport = false
+            setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                if (scrollY > oldScrollY && scrollY + height >= getChildAt(0).height - dp(320)) {
+                    appendNextAppPage()
+                }
+            }
+        }
         appList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        scroll.addView(appList)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        appScroll.addView(appList)
+        contentRoot.addView(appScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
     }
 
@@ -882,6 +950,9 @@ class MainActivity : Activity() {
                     throw Exception("Could not identify your GitHub account.")
                 }
 
+                val ownedSubmission = submission.copy(owner = username)
+                validateSubmissionAgainstCatalog(ownedSubmission, token)
+
                 val fork = githubApi.getOrCreateFork(
                     "yonukitube",
                     "GooplePlay-Repository",
@@ -914,13 +985,13 @@ class MainActivity : Activity() {
                         .setMessage(
                             "Account: @$username\n\n" +
                             "Repository: $forkUrl\n\n" +
-                            "Application: ${submission.name}\n" +
-                            "Version: ${submission.version}\n\n" +
+                            "Application: ${ownedSubmission.name}\n" +
+                            "Version: ${ownedSubmission.version}\n\n" +
                             "The application has not been uploaded yet."
                         )
                         .setPositiveButton("Review & create Pull Request") { _, _ ->
                             createPullRequestForPendingSubmission(
-                                forkOwner, token, submission
+                                forkOwner, token, ownedSubmission
                             )
                         }
                         .setNegativeButton("Later", null)
@@ -979,119 +1050,101 @@ class MainActivity : Activity() {
                     forkOwner, repo, branch, sourceCommitSha, token
                 )
 
-                failedStage = "Downloading original catalog"
-                val catalogFile = githubApi.getFile(
-                    "yonukitube",
-                    repo,
-                    "catalog/apps.json",
-                    sourceDefaultBranch,
-                    token
-                )
-
-                val encoded = catalogFile.optString("content")
-                    .replace("\\n", "")
-
-                if (encoded.isBlank()) {
-                    throw Exception("Original catalog is empty. Upload cancelled.")
-                }
-
-                val oldBytes = Base64.decode(
-                    encoded,
-                    Base64.DEFAULT
-                )
-                val catalog = JSONObject(
-                    String(oldBytes, Charsets.UTF_8)
-                )
-
-                val apps = catalog.optJSONArray("apps")
-                    ?: throw Exception(
-                        "Original catalog does not contain a valid apps array."
-                    )
-
-                val catalogSha = catalogFile.optString("sha")
-                if (catalogSha.isBlank()) {
-                    throw Exception("Could not verify original catalog SHA.")
-                }
-
-                for (i in 0 until apps.length()) {
-                    val existing = apps.optJSONObject(i) ?: continue
-                    if (existing.optString("download_url") ==
-                        submission.downloadUrl
-                    ) {
-                        throw Exception(
-                            "This application already exists in the original catalog."
-                        )
-                    }
-                }
-
                 val iconName = submission.name.lowercase()
                     .replace(Regex("[^a-z0-9]+"), "-")
                     .trim('-')
                     .ifBlank { "application" }
+                val safeVersion = submission.version.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val iconPath = "icons/$iconName ($safeVersion).PNG"
 
-                val iconPath =
-                    "icons/$iconName-${branch.substringAfterLast('-')}.png"
-
-                val item = JSONObject().apply {
-                    put("name", submission.name)
-                    put("download_url", submission.downloadUrl)
-                    put("version", submission.version)
-                    put("package_name", submission.packageName)
-                    put("icon", iconPath)
+                // Remove the previous metadata PNG for this package in the same PR branch.
+                val oldEntries = githubApi.getDirectory(
+                    forkOwner, repo, "icons", branch, token
+                )
+                for (entryIndex in 0 until oldEntries.length()) {
+                    val entry = oldEntries.optJSONObject(entryIndex) ?: continue
+                    if (entry.optString("type") != "file") continue
+                    val oldPath = entry.optString("path")
+                    val oldUrl = entry.optString("download_url")
+                    if (!oldPath.endsWith(".png", true) || oldUrl.isBlank()) continue
+                    val oldMetadata = try {
+                        downloadPngBytes(oldUrl)?.let { IconMetadataCodec.decodePng(it) }
+                    } catch (_: Exception) { null } ?: continue
+                    if (oldMetadata.packageName == submission.packageName &&
+                        (oldMetadata.owner.isBlank() ||
+                            oldMetadata.owner.equals(submission.owner, ignoreCase = true))) {
+                        githubApi.deleteFile(
+                            forkOwner, repo, oldPath,
+                            "Replace ${submission.name} metadata with ${submission.version}",
+                            entry.optString("sha"), branch, token
+                        )
+                    }
                 }
 
-                apps.put(item)
-
-                val updatedCatalog = Base64.encodeToString(
-                    catalog.toString(2).toByteArray(Charsets.UTF_8),
-                    Base64.NO_WRAP
-                )
-
-                failedStage = "Uploading catalog file"
-                failedStage = "Uploading catalog file"
-                githubApi.putFile(
-                    forkOwner, repo, "catalog/apps.json",
-                    "Add ${submission.name} ${submission.version}",
-                    updatedCatalog,
-                    catalogFile.optString("sha"),
-                    branch, token
-                )
                 val drawable = submission.icon
                 val width = drawable.intrinsicWidth.coerceIn(1, 512)
                 val height = drawable.intrinsicHeight.coerceIn(1, 512)
                 val bitmap = android.graphics.Bitmap.createBitmap(
-                    width, height, android.graphics.Bitmap.Config.ARGB_8888
+                    width,
+                    height,
+                    android.graphics.Bitmap.Config.ARGB_8888
                 )
-                val canvas = android.graphics.Canvas(bitmap)
-                drawable.setBounds(0, 0, width, height)
-                drawable.draw(canvas)
 
-                val output = java.io.ByteArrayOutputStream()
-                if (!bitmap.compress(
-                    android.graphics.Bitmap.CompressFormat.PNG, 100, output
-                )) {
-                    throw Exception("Could not encode application icon.")
+                val pngBytes = try {
+                    val canvas = android.graphics.Canvas(bitmap)
+                    drawable.setBounds(0, 0, width, height)
+                    drawable.draw(canvas)
+
+                    val output = java.io.ByteArrayOutputStream()
+                    if (!bitmap.compress(
+                        android.graphics.Bitmap.CompressFormat.PNG,
+                        100,
+                        output
+                    )) {
+                        throw Exception("Could not encode application icon.")
+                    }
+                    output.toByteArray()
+                } finally {
+                    bitmap.recycle()
                 }
-                bitmap.recycle()
+
+                failedStage = "Embedding application metadata into PNG"
+                val metadataPng = IconMetadataCodec.encodePng(
+                    pngBytes,
+                    IconMetadataCodec.Metadata(
+                        submission.name,
+                        submission.downloadUrl,
+                        submission.version,
+                        submission.packageName,
+                        submission.owner
+                    )
+                )
 
                 val iconBase64 = android.util.Base64.encodeToString(
-                    output.toByteArray(), android.util.Base64.NO_WRAP
+                    metadataPng,
+                    android.util.Base64.NO_WRAP
                 )
 
-                failedStage = "Uploading application icon"
+                failedStage = "Uploading metadata PNG"
                 githubApi.putFile(
-                    forkOwner, repo, iconPath,
-                    "Add ${submission.name} application icon",
-                    iconBase64, null, branch, token
+                    forkOwner,
+                    repo,
+                    iconPath,
+                    "Add ${submission.name} metadata PNG",
+                    iconBase64,
+                    null,
+                    branch,
+                    token
                 )
 
                 failedStage = "Creating Pull Request in original repository"
                 val pr = githubApi.createPullRequest(
                     "Add ${submission.name} ${submission.version}",
-                    "Add ${submission.name} to the GooplePlay catalog.\n\n" +
-                        "Version: ${submission.version}\n" +
-                        "Download URL: ${submission.downloadUrl}\n" +
-                        "Icon: $iconPath",
+                    "Add ${submission.name} as a metadata PNG.\\n\\n" +
+                        "Version: ${submission.version}\\n" +
+                        "Download URL: ${submission.downloadUrl}\\n" +
+                        "Metadata PNG: $iconPath\\n\\n" +
+                        "The application details are embedded inside the PNG image.",
                     "$forkOwner:$branch",
                     sourceDefaultBranch,
                     token
@@ -1133,51 +1186,187 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun compareVersions(left: String, right: String): Int {
+        fun parts(value: String): List<Long> = value.trim().removePrefix("v")
+            .split(Regex("[.+-]"))
+            .map { it.toLongOrNull() ?: 0L }
+        val a = parts(left)
+        val b = parts(right)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val diff = (a.getOrElse(i) { 0L }).compareTo(b.getOrElse(i) { 0L })
+            if (diff != 0) return diff
+        }
+        return 0
+    }
+
+    private fun validateSubmissionAgainstCatalog(
+        submission: PendingAppSubmission, token: String
+    ) {
+        val existingApps = loadMetadataApps().filter {
+            it.packageName.isNotBlank() &&
+                it.packageName == submission.packageName
+        }
+        if (existingApps.isEmpty()) return
+
+        val existing = existingApps.maxWithOrNull { a, b ->
+            compareVersions(a.version, b.version)
+        } ?: return
+
+        if (!existing.name.equals(submission.name, ignoreCase = true)) {
+            throw Exception("This package already exists under a different application name.")
+        }
+        if (existing.owner.isBlank()) {
+            // Legacy catalog entries predate owner metadata. For a one-time migration,
+            // require the signed-in account to have push access to the APK's source repo.
+            val source = URL(existing.downloadUrl)
+            val parts = source.path.trim('/').split('/')
+            if (source.host.equals("github.com", true) && parts.size >= 2) {
+                val sourceRepo = githubApi.getRepository(parts[0], parts[1], token)
+                val canPush = sourceRepo.optJSONObject("permissions")?.optBoolean("push") == true
+                if (!canPush) {
+                    throw Exception("This older app has no recorded publisher. GitHub could not verify that @${submission.owner} can publish updates to its source repository.")
+                }
+            } else {
+                throw Exception("This older app has no recorded publisher, so its ownership cannot be verified automatically.")
+            }
+        } else if (!existing.owner.equals(submission.owner, ignoreCase = true)) {
+            throw Exception("Update rejected: this application belongs to GitHub account @${existing.owner}, not @${submission.owner}.")
+        }
+        if (compareVersions(submission.version, existing.version) <= 0) {
+            throw Exception("Version ${submission.version} is not newer than the catalog version ${existing.version}.")
+        }
+    }
+
     private fun refreshCatalog() {
         status.text = "Connecting to GitHub..."
         refreshButton.isEnabled = false
 
         Thread {
-            var connection: HttpURLConnection? = null
-
             try {
-                connection = (URL(catalogUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 15000
-                    readTimeout = 15000
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "GooplePlay-Android")
+                val apps = loadMetadataApps()
+                    .groupBy { it.packageName.ifBlank { it.downloadUrl } }
+                    .values
+                    .map { versions -> versions.maxWithOrNull { a, b -> compareVersions(a.version, b.version) }!! }
+
+                if (apps.isEmpty()) {
+                    throw Exception("No valid PNG metadata entries found")
                 }
 
-                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                    throw Exception("HTTP ${connection.responseCode}")
-                }
-
-                val jsonText = connection.inputStream.bufferedReader().use {
-                    it.readText()
-                }
-
-                val apps = parseCatalog(jsonText)
-
-                preferences.edit()
-                    .putString("catalog_json", jsonText)
-                    .apply()
+                saveCachedCatalog(apps)
 
                 runOnUiThread {
                     displayApps(apps)
-                    status.text = "Catalog updated • ${apps.size} apps"
+                    status.text = "GitHub updated • ${apps.size} apps (PNG metadata)"
                     refreshButton.isEnabled = true
                 }
-
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 runOnUiThread {
-                    status.text = "Connection error • Showing saved catalog"
+                    status.text = "GitHub update failed • Showing saved catalog"
                     refreshButton.isEnabled = true
                 }
-            } finally {
-                connection?.disconnect()
             }
         }.start()
+    }
+
+    private fun loadMetadataApps(): List<StoreApp> {
+        val entries = githubApi.getDirectory(
+            "yonukitube",
+            "GooplePlay-Repository",
+            "icons",
+            "main",
+            ""
+        )
+
+        val result = mutableListOf<StoreApp>()
+
+        for (i in 0 until entries.length()) {
+            val item = entries.optJSONObject(i) ?: continue
+            if (item.optString("type") != "file") continue
+
+            val filename = item.optString("name")
+            if (!filename.endsWith(".png", ignoreCase = true)) continue
+
+            val iconUrl = item.optString("download_url")
+            if (!iconUrl.startsWith("https://") || !isGitHubUrl(iconUrl)) continue
+
+            val metadata = try {
+                downloadPngBytes(iconUrl)?.let {
+                    IconMetadataCodec.decodePng(it)
+                }
+            } catch (_: Exception) {
+                null
+            } ?: IconMetadataCodec.decode(filename) ?: continue
+
+            if (
+                !metadata.downloadUrl.startsWith("https://") ||
+                !isGitHubUrl(metadata.downloadUrl)
+            ) continue
+
+            result.add(
+                StoreApp(
+                    name = metadata.name,
+                    downloadUrl = metadata.downloadUrl,
+                    version = metadata.version,
+                    icon = "icons/$filename",
+                    packageName = metadata.packageName,
+                    iconUrl = iconUrl,
+                    owner = metadata.owner
+                )
+            )
+        }
+
+        return result
+    }
+
+    private fun downloadPngBytes(value: String): ByteArray? {
+        if (!value.startsWith("https://") || !isGitHubUrl(value)) return null
+
+        var connection: HttpURLConnection? = null
+
+        try {
+            connection = (URL(value).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 15000
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "image/png")
+                setRequestProperty("User-Agent", "GooplePlay-Android")
+            }
+
+            val response = connection.responseCode
+
+            if (
+                !connection.url.toString().startsWith("https://") ||
+                !isGitHubUrl(connection.url.toString())
+            ) {
+                return null
+            }
+
+            if (response != HttpURLConnection.HTTP_OK) return null
+
+            val maxBytes = 10 * 1024 * 1024
+
+            connection.inputStream.use { input ->
+                java.io.ByteArrayOutputStream().use { output ->
+                    val buffer = ByteArray(8192)
+                    var total = 0
+                    var count: Int
+
+                    while (input.read(buffer).also { count = it } != -1) {
+                        if (count > maxBytes - total) {
+                            throw java.io.IOException("PNG exceeds 10 MB limit")
+                        }
+
+                        output.write(buffer, 0, count)
+                        total += count
+                    }
+
+                    return output.toByteArray()
+                }
+            }
+        } finally {
+            connection?.disconnect()
+        }
     }
 
     private fun loadCachedCatalog() {
@@ -1217,6 +1406,8 @@ class MainActivity : Activity() {
             val version = item.optString("version")
         val packageName = item.optString("package_name")
             val icon = item.optString("icon")
+            val iconUrl = item.optString("icon_url")
+            val owner = item.optString("owner")
 
             if (
                 name.isNotBlank() &&
@@ -1224,7 +1415,9 @@ class MainActivity : Activity() {
                 downloadUrl.startsWith("https://") &&
                 isGitHubUrl(downloadUrl)
             ) {
-                result.add(StoreApp(name, downloadUrl, version, icon, packageName))
+                result.add(
+                    StoreApp(name, downloadUrl, version, icon, packageName, iconUrl, owner)
+                )
             }
         }
 
@@ -1337,19 +1530,71 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun fetchReleaseDescription(downloadUrl: String): String {
+        val match = Regex("https://github\\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/[^/?#]+", RegexOption.IGNORE_CASE)
+            .find(downloadUrl) ?: return "No release description is available for this APK link."
+        val owner = match.groupValues[1]
+        val repo = match.groupValues[2]
+        val tag = java.net.URLEncoder.encode(match.groupValues[3], "UTF-8")
+        return try {
+            val connection = (URL("https://api.github.com/repos/$owner/$repo/releases/tags/$tag")
+                .openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
+                readTimeout = 12000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "GooplePlay-Android")
+            }
+            try {
+                if (connection.responseCode !in 200..299) return "The developer has not provided a readable release description."
+                val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                json.optString("body").trim().ifBlank { "The developer has not added a description to this release." }
+            } finally { connection.disconnect() }
+        } catch (_: Exception) {
+            "Could not load the description. Check your internet connection and try again."
+        }
+    }
+
+    private fun styleDetailsButton(button: TextView) {
+        button.setTextColor(Color.WHITE)
+        button.background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.rgb(35, 105, 235))
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), Color.rgb(75, 140, 255))
+        }
+        button.isClickable = true
+        button.isFocusable = true
+    }
+
     private fun showAppDetails(app: StoreApp) {
+        val pageRoot = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+        (ambientBackground.parent as? android.view.ViewGroup)?.removeView(ambientBackground)
+        pageRoot.addView(
+            ambientBackground,
+            FrameLayout.LayoutParams(-1, -1)
+        )
+
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(20, 24, 20, 20)
-            setBackgroundColor(Color.rgb(248, 249, 250))
+            setBackgroundColor(Color.TRANSPARENT)
         }
 
         val back = TextView(this).apply {
             text = "‹ Back"
             textSize = 17f
-            setTextColor(Color.rgb(26, 115, 232))
+            setTextColor(Color.WHITE)
             setPadding(8, 12, 20, 12)
-            setOnClickListener { setContentView(root) }
+            setOnClickListener {
+                (ambientBackground.parent as? android.view.ViewGroup)?.removeView(ambientBackground)
+                root.addView(
+                    ambientBackground,
+                    0,
+                    FrameLayout.LayoutParams(-1, -1)
+                )
+                setContentView(root)
+            }
         }
         page.addView(back)
 
@@ -1383,7 +1628,7 @@ class MainActivity : Activity() {
         val name = TextView(this).apply {
             text = app.name
             textSize = 23f
-            setTextColor(Color.rgb(32, 33, 36))
+            setTextColor(Color.WHITE)
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(0, 20, 0, 8)
@@ -1398,6 +1643,32 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, 24)
         }
         content.addView(version)
+
+        val descriptionTitle = TextView(this).apply {
+            text = "Description"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.START
+            setPadding(0, dp(18), 0, dp(8))
+        }
+        content.addView(descriptionTitle)
+
+        val descriptionText = TextView(this).apply {
+            text = "Loading description..."
+            textSize = 14f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.START
+            setPadding(0, 0, 0, dp(18))
+            setTextIsSelectable(true)
+        }
+        content.addView(descriptionText)
+        Thread {
+            val description = fetchReleaseDescription(app.downloadUrl)
+            runOnUiThread {
+                if (!isFinishing) descriptionText.text = description
+            }
+        }.start()
 
         val installStatus = TextView(this).apply {
             text = "Checking installation..."
@@ -1421,11 +1692,16 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             setPadding(24, 14, 24, 14)
-            setBackgroundColor(Color.rgb(26, 115, 232))
+            styleDetailsButton(this)
             isClickable = true
             isFocusable = true
 
             setOnClickListener {
+                activeInstallCancel?.let { cancel ->
+                    cancel()
+                    return@setOnClickListener
+                }
+
                 if (!Shizuku.pingBinder() ||
                     Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
                 ) {
@@ -1467,8 +1743,13 @@ class MainActivity : Activity() {
 
         content.addView(install, LinearLayout.LayoutParams(-1, -2))
         content.addView(actions, LinearLayout.LayoutParams(-1, -2))
-        page.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(page)
+        val detailsScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(content)
+        }
+        page.addView(detailsScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        pageRoot.addView(page, FrameLayout.LayoutParams(-1, -1))
+        setContentView(pageRoot)
 
         refreshAppInstallState(app, install, actions, installStatus)
     }
@@ -1499,6 +1780,7 @@ class MainActivity : Activity() {
         val cachedResult = verifiedInstallStates.remove(app.downloadUrl)
         if (cachedResult != null) {
             if (cachedResult.startsWith("INSTALLED:")) {
+                status.tag = cachedResult
                 installButton.visibility = android.view.View.GONE
                 showInstalledActions(app, packageName, installButton, actions, status)
             } else {
@@ -1534,6 +1816,7 @@ class MainActivity : Activity() {
 
             runOnUiThread {
                 if (result.startsWith("INSTALLED:")) {
+                    status.tag = result
                     installButton.visibility = android.view.View.GONE
                     showInstalledActions(app, packageName, installButton, actions, status)
                 } else {
@@ -1640,40 +1923,15 @@ class MainActivity : Activity() {
                     saveCachedCatalog()
                 }
 
-                val prResult = try {
-                    submitPackageNameRepair(app, packageName)
-                } catch (e: Exception) {
-                    "PR_FAILED: ${e.message ?: "Unknown GitHub error"}"
-                }
-
                 runOnUiThread {
                     installButton.isEnabled = true
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Package identified and saved locally.",
+                        Toast.LENGTH_LONG
+                    ).show()
 
-                    when {
-                        prResult.startsWith("https://") -> {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Package name saved to GitHub Pull Request",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                        prResult == "NO_TOKEN" -> {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Package identified and cached. Connect GitHub to submit the catalog update.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                        prResult.startsWith("PR_FAILED:") -> {
-                            Toast.makeText(
-                                this@MainActivity,
-                                "Package identified and cached, but GitHub update failed: ${prResult.removePrefix("PR_FAILED: ")}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    }
-
-                    checkPackageInstallState(
+                checkPackageInstallState(
                         updatedApp,
                         packageName,
                         installButton,
@@ -1700,137 +1958,6 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun submitPackageNameRepair(
-        app: StoreApp,
-        packageName: String
-    ): String {
-        val token = tokenStore.load()?.optString("access_token").orEmpty()
-        if (token.isBlank()) return "NO_TOKEN"
-
-        val repo = "GooplePlay-Repository"
-        val user = githubApi.getAuthenticatedUser(token)
-        val username = user.optString("login")
-        if (username.isBlank()) {
-            throw Exception("Could not identify GitHub account.")
-        }
-
-        val fork = githubApi.getOrCreateFork("yonukitube", repo, token)
-        val forkOwner = fork.optJSONObject("owner")
-            ?.optString("login")
-            .orEmpty()
-            .ifBlank { username }
-
-        githubApi.waitForForkReady(
-            forkOwner,
-            repo,
-            token,
-            "yonukitube/$repo"
-        )
-
-        val sourceDefaultBranch = githubApi
-            .getRepository("yonukitube", repo, token)
-            .optString("default_branch")
-            .ifBlank { "main" }
-
-        val sourceBranchInfo = githubApi.getBranch(
-            "yonukitube",
-            repo,
-            sourceDefaultBranch,
-            token
-        )
-        val sourceCommitSha = sourceBranchInfo
-            .getJSONObject("object")
-            .getString("sha")
-
-        val branch = "goopleplay-repair-package-" +
-            System.currentTimeMillis().toString()
-
-        githubApi.createBranchAtSha(
-            forkOwner,
-            repo,
-            branch,
-            sourceCommitSha,
-            token
-        )
-
-        val catalogFile = githubApi.getFile(
-            "yonukitube",
-            repo,
-            "catalog/apps.json",
-            sourceDefaultBranch,
-            token
-        )
-
-        val encoded = catalogFile.optString("content").replace("\\n", "")
-        if (encoded.isBlank()) {
-            throw Exception("Original catalog is empty.")
-        }
-
-        val catalog = JSONObject(
-            String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
-        )
-        val apps = catalog.optJSONArray("apps")
-            ?: throw Exception("Catalog has no apps array.")
-
-        var matched = false
-        var changed = false
-
-        for (i in 0 until apps.length()) {
-            val item = apps.optJSONObject(i) ?: continue
-            if (item.optString("download_url") == app.downloadUrl) {
-                matched = true
-
-                if (item.optString("package_name").isBlank()) {
-                    item.put("package_name", packageName)
-                    changed = true
-                } else if (item.optString("package_name") != packageName) {
-                    throw Exception("Catalog already contains a different package name.")
-                }
-                break
-            }
-        }
-
-        if (!matched) {
-            throw Exception("Application URL was not found in the original catalog.")
-        }
-
-        if (!changed) return "ALREADY_UPDATED"
-
-        val catalogSha = catalogFile.optString("sha")
-        if (catalogSha.isBlank()) {
-            throw Exception("Could not verify original catalog SHA.")
-        }
-
-        val updatedCatalog = Base64.encodeToString(
-            catalog.toString(2).toByteArray(Charsets.UTF_8),
-            Base64.NO_WRAP
-        )
-
-        githubApi.putFile(
-            forkOwner,
-            repo,
-            "catalog/apps.json",
-            "Add missing package name for ${app.name}",
-            updatedCatalog,
-            catalogSha,
-            branch,
-            token
-        )
-
-        val pr = githubApi.createPullRequest(
-            "Add package name for ${app.name}",
-            "Repair missing package_name metadata.\n\n" +
-                "Application: ${app.name}\n" +
-                "Package name: $packageName\n" +
-                "Download URL: ${app.downloadUrl}",
-            "$forkOwner:$branch",
-            sourceDefaultBranch,
-            token
-        )
-
-        return pr.optString("html_url")
-    }
-
     private fun showInstalledActions(
         app: StoreApp,
         packageName: String,
@@ -1838,8 +1965,20 @@ class MainActivity : Activity() {
         actions: LinearLayout,
         status: TextView
     ) {
-        installButton.visibility = android.view.View.GONE
+        val installedVersion = Regex("VERSION_NAME:([^\\s]+)")
+            .find(status.tag?.toString().orEmpty())?.groupValues?.getOrNull(1)
+        val updateAvailable = installedVersion != null &&
+            compareVersions(app.version, installedVersion) > 0
         actions.removeAllViews()
+        if (updateAvailable) {
+            installButton.text = "Update"
+            installButton.visibility = android.view.View.VISIBLE
+            installButton.isEnabled = true
+            actions.visibility = android.view.View.GONE
+            status.text = "Update available • Installed $installedVersion"
+            return
+        }
+        installButton.visibility = android.view.View.GONE
 
         val openButton = TextView(this).apply {
             text = "Open"
@@ -1847,7 +1986,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             setPadding(20, 14, 20, 14)
-            setBackgroundColor(Color.rgb(46, 125, 50))
+            styleDetailsButton(this)
             setOnClickListener {
                 Thread {
                     val result = try {
@@ -1873,7 +2012,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             setPadding(20, 14, 20, 14)
-            setBackgroundColor(Color.rgb(198, 40, 40))
+            styleDetailsButton(this)
             setOnClickListener {
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle("Uninstall ${app.name}?")
@@ -1944,7 +2083,23 @@ class MainActivity : Activity() {
             return
         }
 
-        installButton.isEnabled = false
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7301)
+        }
+
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val activeConnection =
+            java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>(null)
+
+        activeInstallCancel = {
+            if (cancelled.compareAndSet(false, true)) {
+                activeConnection.getAndSet(null)?.disconnect()
+            }
+        }
+        installButton.text = "Cancel"
+        installButton.isEnabled = true
         progress.visibility = android.view.View.VISIBLE
         installStatus.text = "Downloading APK..."
 
@@ -1956,6 +2111,7 @@ class MainActivity : Activity() {
             var successful = false
 
             try {
+                if (cancelled.get()) throw Exception("Download cancelled")
                 val connection =
                     (URL(app.downloadUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
@@ -1965,6 +2121,9 @@ class MainActivity : Activity() {
                         setRequestProperty("User-Agent", "GooplePlay-Android")
                         setRequestProperty("Accept-Encoding", "identity")
                     }
+
+                activeConnection.set(connection)
+                if (cancelled.get()) throw Exception("Download cancelled")
 
                 try {
                     val code = connection.responseCode
@@ -1989,6 +2148,7 @@ class MainActivity : Activity() {
                         FileOutputStream(apkFile).use { output ->
                             val buffer = ByteArray(16 * 1024)
                             while (true) {
+                                if (cancelled.get()) throw Exception("Download cancelled")
                                 val count = input.read(buffer)
                                 if (count < 0) break
 
@@ -2011,6 +2171,10 @@ class MainActivity : Activity() {
                     connection.disconnect()
                 }
 
+                if (cancelled.get()) throw Exception("Download cancelled")
+
+
+
                 if (!apkFile.isFile || apkFile.length() <= 0L) {
                     throw Exception("Downloaded APK is empty")
                 }
@@ -2028,11 +2192,16 @@ class MainActivity : Activity() {
                     )
                 }
 
-                runOnUiThread {
-                    installStatus.text = "Installing ${info.packageName}..."
-                }
+                activeInstallCancel = {}
+            if (cancelled.get()) throw Exception("Download cancelled")
 
-                val service = installerService
+            runOnUiThread {
+                installButton.text = "Installing..."
+                installButton.isEnabled = false
+                installStatus.text = "Installing ${info.packageName}..."
+            }
+
+            val service = installerService
                     ?: throw Exception("Installer service disconnected")
 
                 val descriptor = ParcelFileDescriptor.open(
@@ -2058,6 +2227,7 @@ class MainActivity : Activity() {
 
                 runOnUiThread {
                     progress.visibility = android.view.View.GONE
+                    installStatus.tag = "INSTALLED:$installedPackage\nVERSION_NAME:${info.versionName.orEmpty()}"
                     showInstalledActions(
                         app,
                         installedPackage,
@@ -2070,22 +2240,31 @@ class MainActivity : Activity() {
                         "App installed successfully",
                         Toast.LENGTH_LONG
                     ).show()
+                    showInstallSuccessNotification(app.name)
                 }
 
             } catch (e: Exception) {
+                val wasCancelled = cancelled.get()
                 val message = e.message ?: "Unknown installation error"
                 runOnUiThread {
                     progress.visibility = android.view.View.GONE
+                    installButton.text = "Install"
                     installButton.isEnabled = true
-                    installStatus.text = "Installation failed"
 
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Installation failed")
-                        .setMessage(message)
-                        .setPositiveButton("OK", null)
-                        .show()
+                    if (wasCancelled) {
+                        installStatus.text = "Download cancelled"
+                    } else {
+                        installStatus.text = "Installation failed"
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Installation failed")
+                            .setMessage(message)
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
                 }
             } finally {
+                activeInstallCancel = null
+                activeConnection.getAndSet(null)?.disconnect()
                 apkFile.delete()
                 if (!successful) {
                     runOnUiThread {
@@ -2096,6 +2275,33 @@ class MainActivity : Activity() {
         }.start()
     }
 
+
+    private fun showInstallSuccessNotification(appName: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "goopleplay_installations"
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    channelId, "Application installations",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+            )
+        }
+        val notification = if (Build.VERSION.SDK_INT >= 26) {
+            android.app.Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            android.app.Notification.Builder(this)
+        }.setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Goople Play")
+            .setContentText("$appName installed successfully!")
+            .setAutoCancel(true)
+            .build()
+        manager.notify((appName.hashCode() and 0x7fffffff), notification)
+    }
 
     private inner class CircularDownloadProgressView(
         context: android.content.Context
@@ -2139,14 +2345,28 @@ class MainActivity : Activity() {
     }
 
     private fun loadCatalogIcon(app: StoreApp, image: ImageView) {
-        val path = app.icon.trim()
-        if (!path.startsWith("icons/") || path.contains("..") || path.startsWith("/")) return
+        val address = if (
+            app.iconUrl.startsWith("https://") && isGitHubUrl(app.iconUrl)
+        ) {
+            app.iconUrl
+        } else {
+            val path = app.icon.trim()
+
+            if (
+                !path.startsWith("icons/") ||
+                path.contains("..") ||
+                path.startsWith("/")
+            ) {
+                return
+            }
+
+            "https://raw.githubusercontent.com/yonukitube/GooplePlay-Repository/main/$path"
+        }
 
         Thread {
             var connection: HttpURLConnection? = null
+
             try {
-                val address =
-                    "https://raw.githubusercontent.com/yonukitube/GooplePlay-Repository/main/$path"
                 connection = (URL(address).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 10000
                     readTimeout = 15000
@@ -2154,7 +2374,8 @@ class MainActivity : Activity() {
                     setRequestProperty("User-Agent", "GooplePlay-Android")
                 }
 
-                if (connection.responseCode !in 200..299 ||
+                if (
+                    connection.responseCode !in 200..299 ||
                     !isGitHubUrl(connection.url.toString())
                 ) return@Thread
 
@@ -2162,9 +2383,11 @@ class MainActivity : Activity() {
                     android.graphics.BitmapFactory.decodeStream(it)
                 } ?: return@Thread
 
-                runOnUiThread { image.setImageBitmap(bitmap) }
+                runOnUiThread {
+                    image.setImageBitmap(bitmap)
+                }
             } catch (_: Exception) {
-                // Keep the default icon if the catalog image cannot be loaded.
+                // Keep default icon.
             } finally {
                 connection?.disconnect()
             }
@@ -2180,16 +2403,18 @@ class MainActivity : Activity() {
         renderApps()
     }
 
-    private fun saveCachedCatalog() {
+    private fun saveCachedCatalog(apps: List<StoreApp> = currentApps) {
         val array = JSONArray()
 
-        currentApps.forEach { app ->
+        apps.forEach { app ->
             val item = JSONObject()
             item.put("name", app.name)
             item.put("download_url", app.downloadUrl)
             item.put("version", app.version)
             item.put("package_name", app.packageName)
             item.put("icon", app.icon)
+            item.put("icon_url", app.iconUrl)
+            item.put("owner", app.owner)
             array.put(item)
         }
 
@@ -2211,12 +2436,13 @@ class MainActivity : Activity() {
         (value * resources.displayMetrics.density).toInt()
 
     private fun renderApps(query: String = "") {
-        appList.removeAllViews()
-        val visibleApps = currentApps.filter {
+        filteredApps = currentApps.filter {
             it.name.contains(query.trim(), ignoreCase = true)
         }
-
-        if (visibleApps.isEmpty()) {
+        appList.removeAllViews()
+        renderedAppCount = 0
+        appScroll.scrollTo(0, 0)
+        if (filteredApps.isEmpty()) {
             val empty = TextView(this).apply {
                 text = if (currentApps.isEmpty()) "No applications available yet." else "No matching applications."
                 textSize = 16f
@@ -2227,71 +2453,157 @@ class MainActivity : Activity() {
             appList.addView(empty)
             return
         }
+        appendNextAppPage()
+    }
 
-
-        visibleApps.chunked(2).forEach { pair ->
+    private fun appendNextAppPage() {
+        if (renderedAppCount >= filteredApps.size) return
+        val end = (renderedAppCount + 12).coerceAtMost(filteredApps.size)
+        val next = filteredApps.subList(renderedAppCount, end)
+        next.chunked(2).forEach { pair ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
             }
-
             pair.forEach { app ->
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
                     setPadding(dp(10), dp(12), dp(10), dp(12))
-
                     background = android.graphics.drawable.GradientDrawable().apply {
-                        setColor(Color.WHITE)
+                        setColor(Color.argb(115, 0, 0, 0))
                         cornerRadius = dp(18).toFloat()
+                        setStroke(dp(1), Color.rgb(42, 42, 42))
                     }
-
-                    elevation = dp(2).toFloat()
                     isClickable = true
                     isFocusable = true
                     setOnClickListener { onAppClicked(app) }
                 }
-
                 val icon = ImageView(this).apply {
                     setImageResource(android.R.drawable.sym_def_app_icon)
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     layoutParams = LinearLayout.LayoutParams(dp(76), dp(76))
                 }
-
                 card.addView(icon)
                 loadCatalogIcon(app, icon)
-
                 val name = TextView(this).apply {
                     text = app.name
                     textSize = 14f
-                    setTextColor(Color.rgb(32, 33, 36))
+                    setTextColor(Color.rgb(245, 245, 245))
                     setTypeface(null, android.graphics.Typeface.BOLD)
                     gravity = Gravity.CENTER
                     maxLines = 2
                     setPadding(0, dp(10), 0, 0)
                 }
-
-                card.addView(
-                    name,
-                    LinearLayout.LayoutParams(-1, -2)
-                )
-
+                card.addView(name, LinearLayout.LayoutParams(-1, -2))
                 val params = LinearLayout.LayoutParams(0, dp(156), 1f)
                 params.setMargins(dp(6), dp(6), dp(6), dp(6))
                 row.addView(card, params)
             }
+            if (pair.size == 1) row.addView(android.view.View(this), LinearLayout.LayoutParams(0, dp(156), 1f))
+            appList.addView(row, LinearLayout.LayoutParams(-1, -2))
+        }
+        renderedAppCount = end
+    }
 
-            if (pair.size == 1) {
-                row.addView(
-                    android.view.View(this),
-                    LinearLayout.LayoutParams(0, dp(156), 1f)
-                )
+}
+
+private class AmbientBackgroundView(context: android.content.Context) :
+    android.view.View(context) {
+
+    private val paint = android.graphics.Paint(
+        android.graphics.Paint.ANTI_ALIAS_FLAG
+    )
+
+    private var phase = 0f
+    private var animator: android.animation.ValueAnimator? = null
+
+    fun startAnimation() {
+        if (animator?.isRunning == true) return
+
+        animator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 6000L
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            repeatMode = android.animation.ValueAnimator.REVERSE
+            interpolator = android.view.animation.LinearInterpolator()
+
+            addUpdateListener {
+                phase = it.animatedValue as Float
+                invalidate()
             }
 
-            appList.addView(
-                row,
-                LinearLayout.LayoutParams(-1, -2)
-            )
+            start()
         }
+    }
+
+    fun stopAnimation() {
+        animator?.cancel()
+        animator = null
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val t = phase * Math.PI * 2.0
+        val density = resources.displayMetrics.density
+
+        drawGlow(
+            canvas,
+            w * (0.18f + 0.10f * kotlin.math.sin(t).toFloat()),
+            h * (0.25f + 0.12f * kotlin.math.cos(t).toFloat()),
+            190f * density,
+            android.graphics.Color.rgb(35, 95, 255)
+        )
+
+        drawGlow(
+            canvas,
+            w * (0.82f + 0.09f * kotlin.math.cos(t * 0.8).toFloat()),
+            h * (0.55f + 0.12f * kotlin.math.sin(t * 0.8).toFloat()),
+            210f * density,
+            android.graphics.Color.rgb(135, 65, 255)
+        )
+
+        drawGlow(
+            canvas,
+            w * (0.48f + 0.12f * kotlin.math.sin(t * 0.6).toFloat()),
+            h * (0.88f + 0.06f * kotlin.math.cos(t * 0.6).toFloat()),
+            180f * density,
+            android.graphics.Color.rgb(0, 190, 220)
+        )
+    }
+
+    private fun drawGlow(
+        canvas: android.graphics.Canvas,
+        x: Float,
+        y: Float,
+        radius: Float,
+        color: Int
+    ) {
+        paint.shader = android.graphics.RadialGradient(
+            0f,
+            0f,
+            radius,
+            intArrayOf(
+                android.graphics.Color.argb(105,
+                    android.graphics.Color.red(color),
+                    android.graphics.Color.green(color),
+                    android.graphics.Color.blue(color)
+                ),
+                android.graphics.Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 1f),
+            android.graphics.Shader.TileMode.CLAMP
+        )
+
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.drawCircle(0f, 0f, radius, paint)
+        canvas.restore()
+
+        paint.shader = null
     }
 }

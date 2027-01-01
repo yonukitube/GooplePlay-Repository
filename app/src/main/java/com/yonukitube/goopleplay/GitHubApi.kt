@@ -1,5 +1,6 @@
 package com.yonukitube.goopleplay
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -11,13 +12,12 @@ class GitHubApi {
         private const val API = "https://api.github.com"
     }
 
-    fun request(
+    private fun requestText(
         method: String,
         path: String,
         token: String,
         body: JSONObject? = null
-    ): JSONObject {
-
+    ): String {
         require(path.startsWith("/")) {
             "Invalid GitHub API path"
         }
@@ -29,25 +29,13 @@ class GitHubApi {
                 readTimeout = 20000
                 instanceFollowRedirects = false
 
-                setRequestProperty(
-                    "Authorization",
-                    "Bearer $token"
-                )
+                if (token.isNotBlank()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
 
-                setRequestProperty(
-                    "Accept",
-                    "application/vnd.github+json"
-                )
-
-                setRequestProperty(
-                    "X-GitHub-Api-Version",
-                    "2022-11-28"
-                )
-
-                setRequestProperty(
-                    "User-Agent",
-                    "GooplePlay-Android"
-                )
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                setRequestProperty("User-Agent", "GooplePlay-Android")
 
                 if (body != null) {
                     doOutput = true
@@ -66,13 +54,11 @@ class GitHubApi {
             }
 
             val code = connection.responseCode
-
-            val stream =
-                if (code in 200..299) {
-                    connection.inputStream
-                } else {
-                    connection.errorStream
-                }
+            val stream = if (code in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
 
             val response = stream?.bufferedReader()?.use {
                 it.readText()
@@ -88,20 +74,33 @@ class GitHubApi {
                     "Unknown error"
                 }
 
-                throw IOException(
-                    "GitHub API HTTP $code: $message"
-                )
+                throw IOException("GitHub API HTTP $code: $message")
             }
 
-            return if (response.isBlank()) {
-                JSONObject()
-            } else {
-                JSONObject(response)
-            }
-
+            return response
         } finally {
             connection.disconnect()
         }
+    }
+
+    fun request(
+        method: String,
+        path: String,
+        token: String,
+        body: JSONObject? = null
+    ): JSONObject {
+        val response = requestText(method, path, token, body)
+        return if (response.isBlank()) JSONObject() else JSONObject(response)
+    }
+
+    fun requestArray(
+        method: String,
+        path: String,
+        token: String = "",
+        body: JSONObject? = null
+    ): JSONArray {
+        val response = requestText(method, path, token, body)
+        return JSONArray(response)
     }
 
     fun getAuthenticatedUser(token: String): JSONObject {
@@ -166,6 +165,27 @@ class GitHubApi {
     private fun validateRepoPart(value: String) {
         require(value.matches(Regex("[A-Za-z0-9_.-]+"))) {
             "Invalid repository name"
+        }
+    }
+
+    // GitHub Contents paths may contain spaces and parentheses in PNG filenames.
+    // Validate each segment against traversal, then URL-encode it independently.
+    private fun encodeContentPath(path: String): String {
+        require(
+            path.isNotBlank() &&
+            path.split("/").all { segment ->
+                segment.isNotBlank() &&
+                segment != "." &&
+                segment != ".." &&
+                segment.matches(Regex("[A-Za-z0-9_. ()-]+"))
+            }
+        ) {
+            "Invalid file path"
+        }
+
+        return path.split("/").joinToString("/") { segment ->
+            java.net.URLEncoder.encode(segment, "UTF-8")
+                .replace("+", "%20")
         }
     }
 
@@ -338,6 +358,67 @@ class GitHubApi {
         )
     }
 
+    fun getDirectory(
+        owner: String,
+        repo: String,
+        path: String,
+        branch: String,
+        token: String = ""
+    ): JSONArray {
+        validateRepoPart(owner)
+        validateRepoPart(repo)
+
+        require(
+            path.isNotBlank() &&
+            path.split("/").all {
+                it.matches(Regex("[A-Za-z0-9_.-]+")) && it != "." && it != ".."
+            }
+        ) {
+            "Invalid directory path"
+        }
+
+        val encodedBranch =
+            java.net.URLEncoder.encode(branch, "UTF-8")
+
+        return requestArray(
+            "GET",
+            "/repos/$owner/$repo/contents/$path?ref=$encodedBranch",
+            token
+        )
+    }
+
+    fun deleteFile(
+        owner: String,
+        repo: String,
+        path: String,
+        message: String,
+        sha: String,
+        branch: String,
+        token: String
+    ): JSONObject {
+        validateRepoPart(owner)
+        validateRepoPart(repo)
+
+        val encodedPath = encodeContentPath(path)
+
+        require(sha.matches(Regex("[a-fA-F0-9]{40}"))) {
+            "Invalid file SHA"
+        }
+
+        val body = JSONObject().apply {
+            put("message", message)
+            put("sha", sha)
+            put("branch", branch)
+        }
+
+        return request(
+            "DELETE",
+            "/repos/$owner/$repo/contents/$encodedPath",
+            token,
+            body
+        )
+    }
+
     fun putFile(
         owner: String, repo: String, path: String,
         message: String, contentBase64: String, sha: String?,
@@ -345,6 +426,7 @@ class GitHubApi {
     ): JSONObject {
         validateRepoPart(owner)
         validateRepoPart(repo)
+        val encodedPath = encodeContentPath(path)
 
         val body = JSONObject().apply {
             put("message", message)
@@ -354,7 +436,7 @@ class GitHubApi {
         }
 
         return request(
-            "PUT", "/repos/$owner/$repo/contents/$path", token, body
+            "PUT", "/repos/$owner/$repo/contents/$encodedPath", token, body
         )
     }
 
